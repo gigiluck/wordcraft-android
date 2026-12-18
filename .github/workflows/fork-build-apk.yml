@@ -1,0 +1,74 @@
+name: Fork Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      abis:
+        description: "Comma-separated Rust ABIs"
+        required: false
+        default: "arm64-v8a"
+      build_type:
+        description: "Gradle task (assembleDebug | assembleRelease)"
+        required: false
+        default: "assembleDebug"
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  apk:
+    name: APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: fork-android
+
+      - name: Install cargo-ndk and the Android NDK
+        run: |
+          cargo install cargo-ndk --version 4.1.2 --locked
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" >/dev/null
+
+      - name: Build
+        working-directory: apps/wordcraft-android/android
+        run: |
+          set -euo pipefail
+          BT="${{ github.event.inputs.build_type }}"
+          [ -n "$BT" ] || BT=assembleDebug
+          ABIS="${{ github.event.inputs.abis }}"
+          [ -n "$ABIS" ] || ABIS=arm64-v8a
+          ./gradlew "$BT" "-Pwordcraft.abis=$ABIS" --no-daemon --stacktrace
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          variant="$(echo "$BT" | sed 's/assemble//' | tr 'A-Z' 'a-z')"
+          src="app/build/outputs/apk/$variant/app-$variant.apk"
+          cp "$src" "$GITHUB_WORKSPACE/dist/wordcraft-android-$variant.apk"
+          {
+            echo "### $variant APK ($ABIS)"
+            echo
+            ls -l "$GITHUB_WORKSPACE/dist"
+            echo
+            (cd "$GITHUB_WORKSPACE/dist" && sha256sum *.apk)
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 14
